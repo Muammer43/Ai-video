@@ -39,11 +39,11 @@ def _first(kind: str, ctx: CallContext, prefs: list[str], req, only_ai: bool = F
 
 
 def estimate_project(db: Session, user_id: str, *, duration: int, media_mode: str, quality_tier: str, aspect_ratio: str,
-                     resolution: str, work: Path | None = None) -> dict:
+                     resolution: str, work: Path | None = None, narration_scenes: list[str] | None = None) -> dict:
     ctx = CallContext(user_id=user_id, project_id=None, creds=CredentialResolver(db, user_id), work_dir=work or Path("."),
                       settings=get_user_settings(db, user_id))
     prefs = ctx.settings["providers"]
-    n = scene_count(duration)
+    n = len(narration_scenes) if narration_scenes else scene_count(duration)
     per = duration / n
     items = []
     warnings = []
@@ -51,13 +51,14 @@ def estimate_project(db: Session, user_id: str, *, duration: int, media_mode: st
     def add(kind: str, provider: str | None, label: str, cost: float, units: str):
         items.append({"kind": kind, "provider": provider or "—", "label": label, "usd": round(cost, 4), "units": units})
 
-    p, c = _first("llm", ctx, prefs["llm"], LLMRequest(system="x" * 1500, user="y" * 1500, max_tokens=4000))
-    add("llm", p.name if p else None, "Senaryo (LLM)", c, "1 çağrı")
-    if p is None:
-        warnings.append("LLM sağlayıcısı yok")
-    elif not p.is_ai:
-        warnings.append("LLM yerine yerel şablon kullanılacak (AI değil) — otomatik yayına alınmaz")
-    chars = int(duration * 15)
+    if not narration_scenes:
+        p, c = _first("llm", ctx, prefs["llm"], LLMRequest(system="x" * 1500, user="y" * 1500, max_tokens=4000))
+        add("llm", p.name if p else None, "Senaryo (LLM)", c, "1 çağrı")
+        if p is None:
+            warnings.append("LLM sağlayıcısı yok")
+        elif not p.is_ai:
+            warnings.append("LLM yerine yerel şablon kullanılacak (AI değil) — otomatik yayına alınmaz")
+    chars = sum(map(len, narration_scenes)) if narration_scenes else int(duration * 15)
     p, c = _first("tts", ctx, prefs["tts"], TTSRequest(text="x" * chars))
     add("tts", p.name if p else None, "Seslendirme", c, f"~{chars} karakter")
     if p is not None and not p.is_ai:

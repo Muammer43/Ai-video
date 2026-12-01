@@ -236,7 +236,8 @@ def _oauth_page(ok: bool, platform: str, detail: str, deep: str) -> str:
     return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Hesap bağlama</title>"
             f"<body style='font-family:system-ui;background:#0b1120;color:#eef;padding:32px;text-align:center'>"
             f"<h2>{'✅ Hesap bağlandı' if ok else '❌ Bağlanamadı'}</h2><p>{html.escape(platform)} — {html.escape(detail)}</p>"
-            f"<p><a style='color:#8fb0ff' href='{html.escape(deep)}'>Uygulamaya dön</a></p></body>")
+            f"<p><a style='color:#8fb0ff' href='/'>Web paneline dön</a></p>"
+            f"<p><a style='color:#8fb0ff' href='{html.escape(deep)}'>Android uygulamasına dön</a></p></body>")
 
 
 # ---------- maliyet ----------

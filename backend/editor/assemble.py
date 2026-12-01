@@ -94,7 +94,7 @@ def _card(text: str, dst: Path, dur: float, w: int, h: int, work: Path, cancel: 
     s = get_settings()
     vf = f"ass={ass.name}:fontsdir={ff.filter_path(s.font_dir)},format=yuv420p"
     ff.run(["-f", "lavfi", "-i", f"gradients=s={w}x{h}:c0=0x0f172a:c1=0x312e81:x0=0:y0=0:x1={w}:y1={h}:d={dur}:speed=0.02:r={ff.FPS}",
-            "-t", f"{dur:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", preset, "-crf", str(crf), str(dst)],
+            "-t", f"{dur:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", preset, "-crf", str(crf), str(dst.resolve())],
            timeout=120, cwd=work, cancel_check=cancel)
 
 
@@ -211,7 +211,7 @@ def assemble(scenes: list[SceneInput], opt: AssembleOptions, work: Path, out_pat
     # 5) tek geçişte birleştirme
     inputs: list[str] = []
     for p, _, _ in items:
-        inputs += ["-i", str(p)]
+        inputs += ["-i", str(p.resolve())]
     n = len(items)
     fc = []
     if n == 1:
@@ -235,16 +235,16 @@ def assemble(scenes: list[SceneInput], opt: AssembleOptions, work: Path, out_pat
         cur = "[vs]"
     idx_next = n
     if opt.logo and opt.logo.exists():
-        inputs += ["-i", str(opt.logo)]
+        inputs += ["-i", str(opt.logo.resolve())]
         fc.append(f"[{idx_next}:v]scale={int(w * 0.14)}:-1,format=rgba,colorchannelmixer=aa=0.8[lg]")
         fc.append(f"{cur}[lg]overlay=W-w-{int(w * 0.04)}:{int(h * 0.04)}[vl]")
         cur = "[vl]"
         idx_next += 1
     fc.append(f"{cur}format=yuv420p[vf]")
-    inputs += ["-i", str(mix)]
+    inputs += ["-i", str(mix.resolve())]
     ff.run([*inputs, "-filter_complex", ";".join(fc), "-map", "[vf]", "-map", f"{idx_next}:a", "-t", f"{total:.3f}", "-r", str(ff.FPS),
             "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
-            "-ar", "44100", "-movflags", "+faststart", str(out_path)], timeout=1200, cwd=work, cancel_check=cancel)
+            "-ar", "44100", "-movflags", "+faststart", str(out_path.resolve())], timeout=1200, cwd=work, cancel_check=cancel)
 
     # 6) kapak
     cover = None

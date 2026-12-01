@@ -1,5 +1,6 @@
 """API üzerinden gerçek üretim (eager iş parçacığı, gerçek FFmpeg/espeak). AI anahtarı yok → çevrimdışı etiketli sağlayıcılar."""
 import json
+import os
 import time
 
 import pytest
@@ -33,7 +34,10 @@ def _wait(client, h, pid, want, timeout=180):
     raise AssertionError(f"zaman aşımı: {p['status']} {p.get('stage_message')} {p.get('error')}")
 
 
-def test_full_flow_sse_media_range_approve(client):
+def test_full_flow_sse_media_range_approve(client, monkeypatch):
+    from backend.core.config import get_settings
+    settings = get_settings()
+    monkeypatch.setattr(settings, "work_dir", os.path.relpath(settings.work_dir))
     h = _auth(client)
     pid = client.post("/api/v1/projects", headers=h, json=BODY).json()["project"]["id"]
     p = _wait(client, h, pid, {"NEEDS_REVIEW", "FAILED", "APPROVED"})
@@ -51,11 +55,16 @@ def test_full_flow_sse_media_range_approve(client):
     assert evs[0]["stage"] in ("TOPIC", "SCRIPT") and any(e["stage"] == "QC" for e in evs)
     # medya: imzalı bağlantı + Range
     m = client.get(f"/api/v1/projects/{pid}/media", headers=h).json()
+    assert len(m["timeline"]) == len(det["scenes"])
+    assert m["timeline"][0]["narration_start"] < m["timeline"][1]["narration_start"]
     path = m["video"]["path"]
     full = client.get(path)
     assert full.status_code == 200 and full.headers["content-type"] == "video/mp4" and len(full.content) == m["video"]["size"]
     part = client.get(path, headers={"Range": "bytes=0-99"})
     assert part.status_code == 206 and len(part.content) == 100
+    assert client.get(path, params={"download": "true"}).headers["content-disposition"].startswith("attachment;")
+    srt = next(s for s in m["subtitles"] if s["name"] == "srt")
+    assert client.get(srt["path"], params={"download": "true"}).headers["content-disposition"].endswith('.srt"')
     assert client.get("/api/v1/media/not.a.token").status_code == 401
     # başka kullanıcının token'ı olmadan yetkili indirme
     assert client.get(f"/api/v1/assets/{det['scenes'] and ''}/download", headers=h).status_code in (404, 405)

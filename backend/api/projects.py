@@ -13,8 +13,8 @@ from ..core.deps import audit, current_user
 from ..core.errors import AppError, NotFound
 from ..core.security import create_media_token, decode_media_token
 from ..database.session import SessionLocal, get_db
-from ..models import Asset, JobEvent, Project, Publication, Scene, User
-from ..schemas.api import ApproveIn, ProjectCreate, RetryIn
+from ..models import Asset, JobEvent, Project, Publication, Scene, Status, User
+from ..schemas.api import ApproveIn, ProjectCreate, RetryIn, SceneEditIn
 from ..services import projects as svc
 from ..services.estimator import estimate_project
 from ..services.publishing import enqueue_publications
@@ -52,7 +52,7 @@ def project_out(p: Project, detail: bool = False, db: Session | None = None) -> 
 @router.post("/projects/estimate")
 def estimate(body: ProjectCreate, db: Session = Depends(get_db), user: User = Depends(current_user)):
     return estimate_project(db, user.id, duration=body.duration, media_mode=body.media_mode, quality_tier=body.quality_tier,
-                            aspect_ratio=body.aspect_ratio, resolution=body.resolution)
+                            aspect_ratio=body.aspect_ratio, resolution=body.resolution, narration_scenes=body.narration_scenes)
 
 
 @router.post("/projects", status_code=202)
@@ -79,6 +79,14 @@ def list_projects(status: str | None = None, q: str | None = Query(default=None,
 @router.get("/projects/{pid}")
 def get_one(pid: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     return project_out(svc.get_project(db, user.id, pid), True, db)
+
+
+@router.patch("/projects/{pid}/scenes/{idx}", status_code=202)
+def edit_scene(pid: str, idx: int, body: SceneEditIn, request: Request,
+               db: Session = Depends(get_db), user: User = Depends(current_user)):
+    p = svc.edit_scene(db, user.id, pid, idx, **body.model_dump())
+    audit(db, request, user.id, "project.scene_edit", "project", pid, scene=idx)
+    return project_out(p)
 
 
 @router.post("/projects/{pid}/cancel")
@@ -108,7 +116,7 @@ def reject(pid: str, request: Request, db: Session = Depends(get_db), user: User
     p = svc.get_project(db, user.id, pid)
     if p.status != "NEEDS_REVIEW":
         raise AppError("Yalnızca incelemedeki işler reddedilebilir", code="conflict", status_code=409)
-    p.status = "CANCELLED"
+    svc.move_project(db, p, status=Status.CANCELLED)
     db.commit()
     audit(db, request, user.id, "project.reject", "project", pid)
     return project_out(p)
@@ -195,31 +203,39 @@ def _asset_for(db: Session, user_id: str, asset_id: str | None) -> Asset:
 def media_links(pid: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
     p = svc.get_project(db, user.id, pid)
     out = {}
+    final = db.get(Asset, p.final_asset_id) if p.final_asset_id else None
     for name, aid in (("video", p.final_asset_id), ("thumbnail", p.thumbnail_asset_id)):
-        if aid:
-            a = db.get(Asset, aid)
+        if aid and (a := db.get(Asset, aid)):
             out[name] = {"path": f"/api/v1/media/{create_media_token(user.id, a.storage_key)}", "mime": a.mime, "size": a.size, "duration": a.duration,
                          "expires_in": get_settings().signed_url_ttl_seconds}
-    subs = db.execute(select(Asset).where(Asset.project_id == pid, Asset.kind == "subtitle")).scalars().all()
+    out["timeline"] = final.meta.get("timeline", []) if final else []
+    subs = []
+    if final:
+        query = select(Asset).where(Asset.project_id == pid, Asset.kind == "subtitle")
+        if "subtitles" in final.meta:
+            query = query.where(Asset.id.in_(final.meta["subtitles"]))
+        subs = db.scalars(query.order_by(Asset.created_at.desc())).all()
+        subs = list({s.storage_key.rsplit(".", 1)[-1]: s for s in reversed(subs)}.values())
     out["subtitles"] = [{"name": s.storage_key.rsplit(".", 1)[-1], "path": f"/api/v1/media/{create_media_token(user.id, s.storage_key)}"} for s in subs]
     return out
 
 
 @router.get("/media/{token}")
-def media(token: str, db: Session = Depends(get_db)):
+def media(token: str, download: bool = False, db: Session = Depends(get_db)):
     """İmzalı, kısa ömürlü, kullanıcıya bağlı dosya erişimi (video oynatıcı / Instagram'ın indirmesi için)."""
     p = decode_media_token(token)
     a = db.execute(select(Asset).where(Asset.storage_key == p["key"], Asset.user_id == p["sub"])).scalar_one_or_none()
     if a is None:
         raise NotFound("Dosya bulunamadı")
     st = get_storage()
-    url = st.presigned_url(a.storage_key, 600)
+    filename = f"ai_video_{a.project_id or a.id}.{a.storage_key.rsplit('.', 1)[-1]}" if download else None
+    url = st.presigned_url(a.storage_key, 600, filename)
     if url:
         return RedirectResponse(url, status_code=307)
     lp = st.local_path(a.storage_key)
     if lp is None:
         raise NotFound("Dosya depoda yok")
-    return FileResponse(lp, media_type=a.mime or "application/octet-stream")
+    return FileResponse(lp, media_type=a.mime or "application/octet-stream", filename=filename)
 
 
 @router.get("/assets/{asset_id}/download")

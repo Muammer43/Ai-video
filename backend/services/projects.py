@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..core.errors import AppError, Conflict, NotFound
-from ..models import Asset, Channel, Idea, IdempotencyRecord, JobEvent, Project, Status, utcnow
+from ..models import Asset, Channel, Idea, IdempotencyRecord, JobEvent, Project, Scene, Status, utcnow
 from ..workers.dispatch import dispatch
 from . import costs
 from .assets import delete_asset
@@ -51,7 +51,7 @@ def create_project(db: Session, user_id: str, params: dict, *, idempotency_key: 
     if ch is not None and ch.user_id != user_id:
         raise NotFound("Kanal bulunamadı")
     est = estimate_project(db, user_id, duration=params["duration"], media_mode=params["media_mode"], quality_tier=params["quality_tier"],
-                           aspect_ratio=params["aspect_ratio"], resolution=params["resolution"])
+                           aspect_ratio=params["aspect_ratio"], resolution=params["resolution"], narration_scenes=params.get("narration_scenes"))
     costs.check_budget(db, user_id, est["total_usd"], None, notify_fn=notify_fn)  # günlük/aylık
     if est["total_usd"] > settings["budget"]["per_video_usd"]:
         raise AppError(f"Tahmini maliyet ${est['total_usd']:.2f} video başına sınırı (${settings['budget']['per_video_usd']:.2f}) aşıyor. "
@@ -62,6 +62,15 @@ def create_project(db: Session, user_id: str, params: dict, *, idempotency_key: 
                 options=params.get("options") or {}, platforms=params.get("platforms") or [], publish_mode=params.get("publish_mode", "auto"),
                 status=Status.QUEUED, stage="TOPIC", cost_estimate=est["total_usd"], idempotency_key=idempotency_key,
                 experiment_id=params.get("experiment_id"), variant=params.get("variant", ""))
+    if params.get("narration_scenes"):
+        from .content import ScriptModel, SceneModel
+        p.script = ScriptModel(
+            title=p.topic[:150],
+            hook=params["narration_scenes"][0],
+            scenes=[SceneModel(narration=text, visual_prompt=f"Illustrative shot about {p.topic}")
+                    for text in params["narration_scenes"]],
+        ).model_dump()
+        p.script = {**p.script, "_meta": {"provider": "manual", "is_ai": False}}
     db.add(p)
     try:
         db.flush()
@@ -112,15 +121,68 @@ def retry_project(db: Session, user_id: str, project_id: str, *, reset: bool = F
                       updated_at=utcnow(), qc_decision="", stage_message="Yeniden kuyruğa alındı")
     if reset:  # sıfırdan: senaryo/sahne çıktıları silinir
         vals.update(script={}, storyboard={}, media_report={}, quality_report={}, quality_score=None, final_asset_id=None, thumbnail_asset_id=None)
-        from ..models import Scene
+        if (p.script or {}).get("_meta", {}).get("provider") == "manual":
+            vals["script"] = p.script
+    move_project(db, p, **vals)
+    if reset:
         db.execute(Scene.__table__.delete().where(Scene.project_id == p.id))
         for a in db.execute(select(Asset).where(Asset.project_id == p.id)).scalars().all():
             delete_asset(db, a)
-    db.execute(update(Project).where(Project.id == p.id).values(**vals))
     db.commit()
     db.refresh(p)
     emit(p.id, "Yeniden deneme isteği alındı", stage="TOPIC", progress=0)
     p.celery_task_id = dispatch("run_project_task", [p.id], queue="render")
+    db.commit()
+    return p
+
+
+def move_project(db: Session, project: Project, **values) -> None:
+    result = db.execute(update(Project).where(Project.id == project.id, Project.status == project.status)
+                        .values(**values))
+    if result.rowcount != 1:
+        raise Conflict("Proje durumu değişti. Sayfayı yenileyip tekrar deneyin.")
+
+
+def edit_scene(db: Session, user_id: str, pid: str, idx: int, *, narration: str, visual_prompt: str) -> Project:
+    from .content import build_storyboard
+
+    p = get_project(db, user_id, pid)
+    if p.status != Status.NEEDS_REVIEW or not p.final_asset_id:
+        raise Conflict("Yalnızca önizlemesi hazır ve inceleme bekleyen projeler düzenlenebilir")
+    scene = db.scalar(select(Scene).where(Scene.project_id == pid, Scene.idx == idx))
+    if scene is None:
+        raise NotFound("Sahne bulunamadı")
+    source = p.script["scenes"][idx]
+    voice_changed = narration != source["narration"]
+    visual_changed = visual_prompt != source["visual_prompt"]
+    if not (voice_changed or visual_changed):
+        return p
+    costs.check_budget(db, user_id, 0.0, pid)
+
+    script = {**p.script, "scenes": list(p.script["scenes"]),
+              "_meta": {**p.script.get("_meta", {}), "user_edited": True}}
+    script["scenes"][idx] = {**source, "narration": narration, "visual_prompt": visual_prompt}
+    if idx == 0 and voice_changed:
+        script["hook"] = narration
+    if visual_changed:
+        script["scenes"][idx]["stock_query"] = ""
+    storyboard = build_storyboard(script, style=p.style, aspect_ratio=p.aspect_ratio, project_id=pid, language=p.language)
+    move_project(db, p, script=script, storyboard=storyboard, status=Status.QUEUED, stage="TOPIC",
+                 progress=0, attempts=0, cancel_requested=False, finished_at=None, error="", error_code="",
+                 final_asset_id=None, thumbnail_asset_id=None, quality_report={}, quality_score=None,
+                 qc_decision="", stage_message="Sahne güncellemesi kuyruğa alındı", updated_at=utcnow())
+    scene.narration = narration
+    if voice_changed:
+        scene.audio_asset_id = None
+    if visual_changed:
+        scene.shot = storyboard["shots"][idx]
+        scene.visual_prompt = scene.shot["image_prompt"]
+        scene.video_asset_id = scene.image_asset_id = None
+        scene.origin = ""
+        scene.status = "pending"
+    db.commit()
+    emit(pid, f"Sahne {idx + 1} güncellemesi kuyruğa alındı", stage="TOPIC", progress=0)
+    p.celery_task_id = dispatch("run_project_task", [pid], queue="render")
     db.commit()
     return p
 
@@ -145,7 +207,7 @@ def approve_project(db: Session, user_id: str, project_id: str, *, override: boo
     if crit and not override:
         raise AppError("Kritik güvenlik/telif bulguları var: " + ", ".join(crit) + ". Yine de yayınlamak için override=true gönderin.",
                        code="critical_findings", status_code=409, data={"critical": crit})
-    p.status = Status.APPROVED
+    move_project(db, p, status=Status.APPROVED)
     db.commit()
     emit(p.id, "Kullanıcı onayladı" + (" (kritik bulgulara rağmen)" if crit else ""), stage="PUBLISH", status=Status.APPROVED)
     n = enqueue_publications(p.id, force=True)
