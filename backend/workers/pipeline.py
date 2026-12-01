@@ -216,7 +216,10 @@ def stage_assets(project_id: str, ctx) -> None:
     prefs = ctx.settings["providers"]
     n = len(scenes)
     guard = budget_guard(p["user_id"], project_id)
-    ctx.settings["_used_stock_ids"] = []
+    ctx.settings["_used_stock_ids"] = [
+        sc["meta"]["media_meta"]["stock_id"] for sc in scenes
+        if sc["video_asset_id"] and sc["meta"].get("media_meta", {}).get("stock_id")
+    ]
     report = {"scenes": [], "counts": {}, "providers": {}, "fallbacks": []}
     for sc in scenes:
         ctx.cancel_check()
@@ -360,13 +363,13 @@ def stage_edit(project_id: str, ctx, work: Path) -> dict:
     res = A.assemble(inputs, ao, work / "asm", out, cancel=ctx.cancel_check)
     info = ff.probe(out)
     with session_scope() as db:
+        subtitles = [assets_svc.store_asset(db, p["user_id"], project_id, "subtitle", path).id
+                     for path in (res.srt, res.ass) if path]
         fa = assets_svc.store_asset(db, p["user_id"], project_id, "final", out, duration=info.duration,
-                                    meta={"loudness": res.loudness, "width": info.width, "height": info.height, "render_seconds": round(res.render_seconds, 1)})
+                                    meta={"loudness": res.loudness, "width": info.width, "height": info.height,
+                                          "render_seconds": round(res.render_seconds, 1), "timeline": res.timeline,
+                                          "subtitles": subtitles})
         ta = assets_svc.store_asset(db, p["user_id"], project_id, "thumbnail", res.cover) if res.cover else None
-        if res.srt:
-            assets_svc.store_asset(db, p["user_id"], project_id, "subtitle", res.srt)
-        if res.ass:
-            assets_svc.store_asset(db, p["user_id"], project_id, "subtitle", res.ass)
         costs.server_cost_entries(db, p["user_id"], project_id, res.render_seconds, info.size)
         fid, tid = fa.id, (ta.id if ta else None)
     set_fields(project_id, final_asset_id=fid, thumbnail_asset_id=tid)

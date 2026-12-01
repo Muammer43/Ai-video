@@ -440,7 +440,7 @@ def provenance_flags(q: QCInput) -> list[dict]:
     origins = [sc.get("origin") for sc in q.scenes]
     ai_video = origins.count("ai_video") / n
     procedural = origins.count("procedural") / n
-    if not q.script_is_ai:
+    if not q.script_is_ai and q.script.get("_meta", {}).get("provider") != "manual":
         flags.append({"id": "template_script", "severity": "high", "detail": "senaryo AI ile değil yerel şablonla üretildi"})
     if not q.expected_voice_is_ai:
         flags.append({"id": "offline_voice", "severity": "high", "detail": "seslendirme yerel robotik sentez (AI ses değil)"})

@@ -137,7 +137,7 @@ class S3Storage:
     def presigned_url(self, key, ttl, filename=None):  # noqa: ANN001
         params = {"Bucket": self.bucket, "Key": _safe_key(key)}
         if filename:
-            params["ResponseContentDisposition"] = f'inline; filename="{filename}"'
+            params["ResponseContentDisposition"] = f'attachment; filename="{filename}"'
         return self.client.generate_presigned_url("get_object", Params=params, ExpiresIn=ttl)
 
     def size(self, key):  # noqa: ANN001

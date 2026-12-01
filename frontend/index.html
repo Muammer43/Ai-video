@@ -23,6 +23,11 @@
       <section class="card"><h2>＋ Yeni video</h2>
         <form id="createForm">
           <label>Konu<input id="topic" required minlength="3" maxlength="300" placeholder="Örn. Güneş sistemindeki en büyük 5 gezegen"></label>
+          <details>
+            <summary>Kendi anlatımını kullan</summary>
+            <label>Anlatım metni<textarea id="narration" rows="4" maxlength="8414" aria-describedby="narrationHint"></textarea></label>
+            <p id="narrationHint" class="small muted">Her satıra bir sahne yaz. 2–14 sahne, her biri 3–600 karakter. Boş bırakırsan senaryo otomatik hazırlanır.</p>
+          </details>
           <div class="row2">
             <label>Kategori<select id="category"></select></label>
             <label>Süre (sn)<input id="duration" type="number" min="10" max="90" value="30"></label>
@@ -35,12 +40,29 @@
             <label>Kalite<select id="tier"><option value="standard">Standart</option><option value="draft">Taslak</option><option value="premium">Premium</option></select></label>
             <label>Ses<select id="gender"><option value="female">Kadın</option><option value="male">Erkek</option></select></label>
           </div>
-          <div class="checks"><label><input type="checkbox" value="youtube" checked> YouTube Shorts</label><label><input type="checkbox" value="tiktok" checked> TikTok</label><label><input type="checkbox" value="instagram" checked> Instagram Reels</label></div>
+          <div class="checks"><label><input type="checkbox" value="youtube" checked> YouTube Shorts</label><label><input type="checkbox" value="tiktok"> TikTok</label><label><input type="checkbox" value="instagram"> Instagram Reels</label></div>
+          <label>Yayın görünürlüğü<select id="privacy"><option value="unlisted">Liste dışı</option><option value="private">Gizli</option><option value="public">Herkese açık</option></select></label>
           <div class="row"><button type="button" id="estBtn" class="secondary">Maliyet tahmini</button><button type="submit" id="createBtn">Üretimi başlat</button></div>
           <pre id="estimate" class="muted small"></pre>
         </form>
       </section>
-      <section class="card"><h2>Üretim hattı</h2><div id="providers" class="small"></div></section>
+      <section class="card">
+        <h2>Üretim hattı</h2><div id="providers" class="small"></div>
+        <details>
+          <summary>Sağlayıcı anahtarı ekle</summary>
+          <form id="providerForm">
+            <label>Sağlayıcı<select id="providerName"><option value="gemini">Gemini</option><option value="pexels">Pexels</option><option value="openai">OpenAI</option></select></label>
+            <label>API anahtarı<input id="providerKey" type="password" autocomplete="off" required minlength="8" maxlength="500"></label>
+            <button type="submit" class="secondary small">Kaydet ve bağlantıyı kontrol et</button>
+            <p id="providerStatus" role="status" class="small"></p>
+          </form>
+        </details>
+        <details>
+          <summary>YouTube bağlantısı</summary>
+          <p id="youtubeStatus" role="status" class="small muted"></p>
+          <button id="connectYoutube" type="button" class="secondary small" hidden>YouTube hesabı bağla</button>
+        </details>
+      </section>
     </div>
     <section class="card"><div class="row between"><h2>Projeler</h2><button class="secondary small" id="refresh">Yenile</button></div><div id="jobs"></div></section>
     <section class="card" id="detail" hidden></section>

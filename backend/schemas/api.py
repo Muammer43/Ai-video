@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
 Platform = Literal["youtube", "tiktok", "instagram"]
+Narration = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=600)]
+VisualPrompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=900)]
 
 
 class RegisterIn(BaseModel):
@@ -83,12 +85,20 @@ class ProjectCreate(BaseModel):
     publish_mode: Literal["auto", "manual"] = "auto"
     channel_id: str | None = Field(default=None, max_length=32)
     idea_id: str | None = Field(default=None, max_length=32)
+    narration_scenes: list[Narration] | None = Field(default=None, min_length=2, max_length=14)
 
     def to_params(self) -> dict:
         d = self.model_dump()
+        if self.narration_scenes is None:
+            d.pop("narration_scenes")
         d["voice"] = self.voice.model_dump(exclude_none=True)
         d["options"] = self.options.model_dump(exclude_none=True)
         return d
+
+
+class SceneEditIn(BaseModel):
+    narration: Narration
+    visual_prompt: VisualPrompt
 
 
 class ApproveIn(BaseModel):
