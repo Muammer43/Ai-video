@@ -102,6 +102,44 @@ def test_create_idempotency_and_estimate(client, no_dispatch):
     assert r3.status_code == 409
 
 
+def test_manual_narration_and_scene_revision(client, no_dispatch):
+    from backend.database.session import session_scope
+    from backend.models import Project, Scene, Status
+    from backend.workers.pipeline import stage_storyboard
+
+    h, _ = register(client)
+    other, _ = register(client, "other@example.com")
+    lines = ["Soğukta pilin iç direnci artar.", "Voltaj düşünce telefon kapanabilir."]
+    response = client.post("/api/v1/projects", headers=h, json={**BODY, "narration_scenes": lines, "publish_mode": "manual"})
+    assert response.status_code == 202
+    result = response.json()
+    pid = result["project"]["id"]
+    assert result["estimate"]["scenes"] == 2
+    assert "llm" not in [item["kind"] for item in result["estimate"]["items"]]
+    stage_storyboard(pid)
+    with session_scope() as db:
+        project = db.get(Project, pid)
+        project.status = Status.NEEDS_REVIEW
+        project.final_asset_id = "old-preview"
+        for scene in db.query(Scene).filter_by(project_id=pid):
+            scene.audio_asset_id = f"audio-{scene.idx}"
+            scene.video_asset_id = f"video-{scene.idx}"
+
+    endpoint = f"/api/v1/projects/{pid}/scenes/0"
+    patch = {"narration": "Soğuk, pilin iç direncini artırır.", "visual_prompt": "Vertical close-up of a battery"}
+    assert client.patch(endpoint, headers=other, json=patch).status_code == 404
+    assert client.patch(endpoint, headers=h, json=patch).json()["status"] == Status.QUEUED
+    assert client.patch(endpoint, headers=h, json=patch).status_code == 409
+    assert len(no_dispatch) == 2
+    with session_scope() as db:
+        project = db.get(Project, pid)
+        edited, kept = db.query(Scene).filter_by(project_id=pid).order_by(Scene.idx).all()
+        assert project.final_asset_id is None and project.script["_meta"]["user_edited"]
+        assert project.script["scenes"][0]["narration"] == edited.narration == patch["narration"]
+        assert edited.audio_asset_id is None and edited.video_asset_id is None
+        assert kept.narration == lines[1] and kept.audio_asset_id == "audio-1" and kept.video_asset_id == "video-1"
+
+
 def test_cancel_queued_and_retry_rules(client, no_dispatch):
     h, _ = register(client)
     pid = client.post("/api/v1/projects", headers=h, json=BODY).json()["project"]["id"]
